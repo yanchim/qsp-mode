@@ -109,4 +109,56 @@
     (should (equal (buffer-string)
                    "if value:\n    *pl 'yes'\n#Next\n*pl 'next'\n"))))
 
+(ert-deftest qsp-mode-follows-location-calls-in-other-files ()
+  (let* ((dir (make-temp-file "qsp-xref-" t))
+         (default-directory dir)
+         (file (expand-file-name "different name.qsps" dir)))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (insert "# other\nif $args[0] = 'enter':\n# Hall\nif $args[1] = 'enter':\n"
+                    "elseif $args[0] = 'enter':\n--- Hall ---\n"))
+          (with-temp-buffer
+            (insert "act 'Go': GT 'hall', 'enter' & gs 'hall', 'missing'\n"
+                    "!! gt 'hall', 'enter'\n" "*p \"plain: gt 'hall'\"\n" "gt 'hall' + $suffix\n")
+            (qsp-mode)
+            (goto-char (point-min))
+            (dolist (expected '(5 3))
+              (search-forward "'hall'")
+              (let* ((id (xref-backend-identifier-at-point 'qsp))
+                     (hits (xref-backend-definitions 'qsp id))
+                     (loc (xref-item-location (car hits))))
+                (should (= 1 (length hits)))
+                (should (file-equal-p file (xref-file-location-file loc)))
+                (should (= expected (xref-file-location-line loc)))))
+            (dotimes (_ 3)
+              (search-forward "'hall'")
+              (should-not (qsp--xref-backend)))))
+      (delete-directory dir t))))
+
+(ert-deftest qsp-mode-copies-event-calls-for-the-player ()
+  (with-temp-buffer
+    (insert "# First\n--- First ---\n# Baker's Hall\n"
+            "if $ARGS[0] = \"it's ready\":\n"
+            "elseif $args[2] = 'she''s here': *pl 'yes'\n"
+            "if $args[0] = '<<dynamic>>':\n"
+            "--- Baker's Hall ---\nif $args[0] = 'outside':\n")
+    (qsp-mode)
+    (goto-char (point-min))
+    (forward-line 3)
+    (let ((kill-ring nil) (interprogram-cut-function nil))
+      (call-interactively (key-binding (kbd "C-c C-w")))
+      (should (equal (car kill-ring) "gt 'Baker''s Hall', 'it''s ready'"))
+      (forward-line 1)
+      (let ((inputs '("42" "'kitchen'")))
+        (cl-letf (((symbol-function 'read-string) (lambda (&rest _) (pop inputs))))
+          (qsp-copy-call))
+        (should-not inputs))
+      (should (equal (car kill-ring) "gt 'Baker''s Hall', 42, 'kitchen', 'she''s here'"))
+      (forward-line 1)
+      (should-error (qsp-copy-call) :type 'user-error)
+      (forward-line 2)
+      (should-error (qsp-copy-call) :type 'user-error)
+      (should (= (length kill-ring) 2)))))
+
 ;;; qsp-mode-test.el ends here
